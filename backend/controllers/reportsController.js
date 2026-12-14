@@ -10,6 +10,14 @@ const statusKey = {
   PENDING_REVIEW: 'pendingReview'
 };
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const parseDate = (value) => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
 exports.getReports = async (req, res) => {
   try {
     const type = ['daily', 'weekly', 'monthly', 'individual'].includes(req.query.type)
@@ -20,9 +28,24 @@ exports.getReports = async (req, res) => {
     let start = dayRange(now).start;
     let end = dayRange(now).end;
 
-    if (req.query.start && req.query.end) {
-      start = dayRange(new Date(req.query.start)).start;
-      end = dayRange(new Date(req.query.end)).end;
+    if (req.query.start || req.query.end) {
+      const requestedStart = parseDate(req.query.start);
+      const requestedEnd = parseDate(req.query.end);
+      if (!requestedStart || !requestedEnd) {
+        return res.status(400).json({
+          success: false,
+          message: 'Both start and end must be valid dates when a custom range is used'
+        });
+      }
+      start = dayRange(requestedStart).start;
+      end = dayRange(requestedEnd).end;
+      if (start > end) {
+        return res.status(400).json({ success: false, message: 'Start date must be on or before end date' });
+      }
+      const maxRangeMs = 366 * 24 * 60 * 60 * 1000;
+      if (end.getTime() - start.getTime() > maxRangeMs) {
+        return res.status(400).json({ success: false, message: 'Report date range cannot exceed 366 days' });
+      }
     } else if (type === 'weekly') {
       start = dayRange(now).start;
       start.setDate(start.getDate() - 6);
@@ -40,20 +63,30 @@ exports.getReports = async (req, res) => {
 
     const teacherFilter = req.query.teacherId || req.query.teacherRecordId;
     if (teacherFilter) {
+      if (!/^[a-f\\d]{24}$/i.test(teacherFilter)) {
+        return res.status(400).json({ success: false, message: 'Invalid teacher id' });
+      }
       query.teacher = teacherFilter;
     }
 
     if (req.query.search && !teacherFilter) {
-      const teachers = await Teacher.find({
-        $or: [
-          { fullName: { $regex: req.query.search, $options: 'i' } },
-          { teacherId: { $regex: req.query.search, $options: 'i' } }
-        ]
-      }).select('_id');
-      query.teacher = { $in: teachers.map((teacher) => teacher._id) };
+      const search = String(req.query.search).trim().slice(0, 80);
+      if (search) {
+        const safeSearch = escapeRegex(search);
+        const teachers = await Teacher.find({
+          $or: [
+            { fullName: { $regex: safeSearch, $options: 'i' } },
+            { teacherId: { $regex: safeSearch, $options: 'i' } }
+          ]
+        }).select('_id').limit(500);
+        query.teacher = { $in: teachers.map((teacher) => teacher._id) };
+      }
     }
 
     if (req.query.status) {
+      if (!Object.prototype.hasOwnProperty.call(statusKey, req.query.status)) {
+        return res.status(400).json({ success: false, message: 'Invalid attendance status' });
+      }
       query.status = req.query.status;
     }
 
@@ -63,7 +96,8 @@ exports.getReports = async (req, res) => {
         select: 'fullName teacherId department subject status',
         populate: { path: 'department', select: 'name code' }
       })
-      .sort({ date: 1 });
+      .sort({ date: 1 })
+      .limit(20000);
 
     const count = (status) => records.filter((record) => record.status === status).length;
     const totals = {
