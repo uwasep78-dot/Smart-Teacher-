@@ -57,13 +57,16 @@ exports.getReports = async (req, res) => {
     const query = { date: { $gte: start, $lt: end } };
 
     if (req.query.department) {
+      if (!/^[a-f\d]{24}$/i.test(req.query.department)) {
+        return res.status(400).json({ success: false, message: 'Invalid department id' });
+      }
       const teachers = await Teacher.find({ department: req.query.department }).select('_id');
       query.teacher = { $in: teachers.map((teacher) => teacher._id) };
     }
 
     const teacherFilter = req.query.teacherId || req.query.teacherRecordId;
     if (teacherFilter) {
-      if (!/^[a-f\\d]{24}$/i.test(teacherFilter)) {
+      if (!/^[a-f\d]{24}$/i.test(teacherFilter)) {
         return res.status(400).json({ success: false, message: 'Invalid teacher id' });
       }
       query.teacher = teacherFilter;
@@ -174,6 +177,7 @@ exports.getReports = async (req, res) => {
         totals,
         teachers: teacherRows,
         trend: [...trendMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+        truncated: records.length === 20000,
         generatedAt: new Date().toISOString()
       }
     });
